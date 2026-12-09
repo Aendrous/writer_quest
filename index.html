@@ -297,7 +297,10 @@ function showSetup(message){
       path: $('path').value.trim(), index: $('index').value.trim(),
       token: cleanAscii($('token').value), aiKey: cleanAscii($('aiKey').value)
     };
-    if (!next.owner || !next.repo || !next.path || !next.token) { toast('Заполни поля', true); return; }
+    if (!next.owner || !next.repo || !next.token) { toast('Заполни владельца, репозиторий и токен', true); return; }
+    if (!next.index && !next.path) { toast('Нужен индекс глав или путь к файлу', true); return; }
+    const rawToken = $('token').value.trim();
+    if (rawToken !== next.token) toast('В токене были лишние символы — убрал. Если не пустит, вставь заново.', true);
     cfg = next;
     try { await boot(); localStorage.setItem(CFG, JSON.stringify(cfg)); }
     catch (e){ toast('Не получилось: ' + e.message, true); }
@@ -592,7 +595,12 @@ function runTests(){
   const raw = localStorage.getItem(CFG);
   if (!raw){ showSetup(''); return; }
   try { cfg = JSON.parse(raw); await boot(); }
-  catch (e){ showSetup('Не подключилось: ' + e.message); }
+  catch (e){
+    const hint = /non ISO-8859-1|Failed to fetch/i.test(e.message)
+      ? ' Похоже, в токене нелатинские символы или нет сети — вставь токен заново.'
+      : '';
+    showSetup('Не подключилось: ' + e.message + hint);
+  }
 })();
 </script>
 </body>

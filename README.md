@@ -4,6 +4,9 @@
 конца. Работает в браузере и на телефоне, рукопись хранится в приватном
 репозитории GitHub — компьютер может быть выключен.
 
+**Живая версия:** https://aendrous.github.io/writer_quest/
+Демо без настройки: https://aendrous.github.io/writer_quest/?demo=1
+
 ![Круг](icon.svg)
 
 ## Зачем

@@ -1,0 +1,12 @@
+{
+  "name": "Круг — дневник писателя",
+  "short_name": "Круг",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#120d16",
+  "theme_color": "#120d16",
+  "lang": "ru",
+  "icons": [
+    {"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+  ]
+}

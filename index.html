@@ -58,6 +58,11 @@ button:disabled{opacity:.5}
 .toast{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:#2b3a2a;color:#dff0d8;
   padding:10px 16px;border-radius:12px;border:1px solid #46603f;font-size:15px;z-index:9;max-width:90vw}
 .empty{color:var(--muted);text-align:center;padding:24px 8px}
+.chapters{display:flex;gap:8px;overflow-x:auto;padding:2px 0 10px;scrollbar-width:none}
+.chapters::-webkit-scrollbar{display:none}
+.chip{flex:0 0 auto;min-height:38px;padding:0 14px;border-radius:99px;font-size:13px;
+  background:#241a2b;border:1px solid var(--line);color:var(--muted)}
+.chip.on{background:var(--gold);color:#1a1206;border-color:var(--gold);font-weight:600}
 .field{margin-bottom:12px}
 .field label{display:block;font-size:12px;letter-spacing:.1em;text-transform:uppercase;
   color:var(--muted);margin-bottom:6px}
@@ -91,6 +96,8 @@ const DEMO = new URLSearchParams(location.search).has('demo');
 let cfg = null;          // {owner, repo, branch, path, token, aiKey}
 let md = '';             // текст файла главы
 let sha = null;          // sha файла
+let chapters = [];       // индекс глав
+let currentPath = '';    // путь открытой главы
 let state = null;        // прогресс (в этом браузере)
 
 const DEFAULT_STATE = {xp:0, actions:0, last_action:"", streak:0, done:[], skipped:{},
@@ -151,8 +158,11 @@ const store = {
   }
 };
 
+function cleanAscii(v){ return String(v == null ? '' : v).replace(/[^\x20-\x7E]/g,'').replace(/\s+/g,''); }
+
 function ghHeaders(){
-  return {'Authorization':'token ' + cfg.token, 'Accept':'application/vnd.github+json',
+  return {'Authorization':'token ' + cleanAscii(cfg.token),
+          'Accept':'application/vnd.github+json',
           'Content-Type':'application/json'};
 }
 function b64encode(s){ return btoa(unescape(encodeURIComponent(s))); }
@@ -272,7 +282,8 @@ function showSetup(message){
     <div class="field"><label>Владелец</label><input id="owner" placeholder="Aendrous"></div>
     <div class="field"><label>Репозиторий</label><input id="repo" placeholder="ClubOfSisters"></div>
     <div class="field"><label>Ветка</label><input id="branch" placeholder="main" value="main"></div>
-    <div class="field"><label>Файл главы</label><input id="path" placeholder="work/Лилит/drafts/Глава_3_Первый_круг_сборка.md"></div>
+    <div class="field"><label>Индекс глав (необязательно)</label><input id="index" value="work/Лилит/krug.json" placeholder="work/Лилит/krug.json"><div class="hint">Если указан — главы подставляются сами, переключаются кнопками.</div></div>
+    <div class="field"><label>Файл главы (запасной)</label><input id="path" placeholder="work/Лилит/drafts/Глава_3_Первый_круг_сборка.md"><div class="hint">Используется, если индекса нет.</div></div>
     <div class="field"><label>Токен GitHub</label><input id="token" type="password" placeholder="github_pat_…"></div>
     <div class="field"><label>Ключ DeepSeek (необязательно)</label><input id="aiKey" type="password" placeholder="sk-…"></div>
     <button class="primary" id="connect" style="width:100%;margin-top:6px">Подключить</button>
@@ -281,9 +292,10 @@ function showSetup(message){
   </section>`;
   $('connect').onclick = async () => {
     const next = {
-      owner: $('owner').value.trim(), repo: $('repo').value.trim(),
-      branch: $('branch').value.trim() || 'main', path: $('path').value.trim(),
-      token: $('token').value.trim(), aiKey: $('aiKey').value.trim()
+      owner: cleanAscii($('owner').value), repo: cleanAscii($('repo').value),
+      branch: cleanAscii($('branch').value) || 'main',
+      path: $('path').value.trim(), index: $('index').value.trim(),
+      token: cleanAscii($('token').value), aiKey: cleanAscii($('aiKey').value)
     };
     if (!next.owner || !next.repo || !next.path || !next.token) { toast('Заполни поля', true); return; }
     cfg = next;
@@ -310,10 +322,30 @@ function saveState(){
 
 async function boot(){
   $('actions').classList.remove('hidden');
-  const file = await store.read(cfg.path);
-  if (!file) throw new Error('файл не найден в репозитории');
-  md = file.text; sha = file.sha;
+  chapters = [];
+  if (cfg.index && !DEMO){
+    const idxFile = await store.read(cfg.index).catch(() => null);
+    if (idxFile){
+      try { chapters = JSON.parse(idxFile.text).chapters || []; }
+      catch { chapters = []; }
+    }
+  }
+  if (!chapters.length) chapters = [{title:'Глава', short:'Глава', path: cfg.path}];
 
+  let i = chapters.findIndex(c => c.path === localStorage.getItem('krug.chapter'));
+  if (i < 0) i = chapters.findIndex(c => (c.blocks_open || 0) > 0);
+  if (i < 0) i = 0;
+  await openChapter(i);
+}
+
+async function openChapter(i){
+  const ch = chapters[i];
+  if (!ch) return;
+  currentPath = ch.path;
+  localStorage.setItem('krug.chapter', ch.path);
+  const file = await store.read(ch.path);
+  if (!file) throw new Error('файл не найден: ' + ch.path);
+  md = file.text; sha = file.sha;
   loadState();
   render();
 }
@@ -329,6 +361,19 @@ function render(){
   const main = $('main');
   main.innerHTML = '';
 
+  if (chapters.length > 1){
+    const strip = document.createElement('div');
+    strip.className = 'chapters';
+    chapters.forEach((c, i) => {
+      const b = document.createElement('button');
+      b.className = 'chip' + (c.path === currentPath ? ' on' : '');
+      b.textContent = c.short || c.title;
+      b.onclick = () => openChapter(i).catch(e => toast(e.message, true));
+      strip.appendChild(b);
+    });
+    main.appendChild(strip);
+  }
+
   const head = document.createElement('section');
   head.className = 'card';
   head.innerHTML = `
@@ -337,8 +382,30 @@ function render(){
     <div class="row" style="margin-top:6px"><span>${esc(state.rank||'Порог')}</span><span>${q ? 'в очереди ' + questsLeft(md,state) : 'очередь пуста'}</span></div>`;
   main.appendChild(head);
 
+  if (!Object.keys(blocks).length){
+    const note = document.createElement('div');
+    note.className = 'card empty';
+    note.innerHTML = 'Эта глава ещё не размечена на блоки.<br>Выбери главу с точкой ● — там есть задания.';
+    main.appendChild(note);
+    $('save').disabled = true;
+    return;
+  }
+
   if (!q){
-    main.innerHTML += '<div class="card empty">Все блоки написаны.<br>Дальше — редактура и публикация.</div>';
+    const nextIdx = chapters.findIndex((c, i) => i !== chapters.findIndex(x => x.path === currentPath)
+                                          && (c.blocks_open || 0) > 0);
+    const card = document.createElement('div');
+    card.className = 'card empty';
+    card.innerHTML = 'Все блоки в этой главе написаны.<br>Дальше — редактура и публикация.';
+    if (nextIdx >= 0){
+      const b = document.createElement('button');
+      b.className = 'primary';
+      b.style.marginTop = '12px';
+      b.textContent = 'Следующая глава →';
+      b.onclick = () => openChapter(nextIdx).catch(e => toast(e.message, true));
+      card.appendChild(b);
+    }
+    main.appendChild(card);
     $('save').disabled = true;
     return;
   }
@@ -397,7 +464,7 @@ async function save(){
   $('save').disabled = true; $('save').textContent = 'Сохраняю…';
   try {
     const next = replaceBlock(md, q.n, ta.value);
-    const res = await store.write(cfg.path, next, sha, `Круг: блок ${q.n}`);
+    const res = await store.write(currentPath, next, sha, `Круг: блок ${q.n}`);
     sha = res.content.sha; md = next;
 
     if (!(state.done||[]).includes('block'+q.n)){

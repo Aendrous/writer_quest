@@ -58,6 +58,11 @@ button:disabled{opacity:.5}
 .toast{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:#2b3a2a;color:#dff0d8;
   padding:10px 16px;border-radius:12px;border:1px solid #46603f;font-size:15px;z-index:9;max-width:90vw}
 .empty{color:var(--muted);text-align:center;padding:24px 8px}
+.checks{margin-top:12px;display:grid;gap:6px}
+.check{display:grid;grid-template-columns:18px 1fr;gap:8px;font-size:13px;line-height:1.35}
+.check span:first-child{font-weight:700}
+.check.ok{color:var(--green)}
+.check.bad{color:var(--red)}
 .chapters{display:flex;gap:8px;overflow-x:auto;padding:2px 0 10px;scrollbar-width:none}
 .chapters::-webkit-scrollbar{display:none}
 .chip{flex:0 0 auto;min-height:38px;padding:0 14px;border-radius:99px;font-size:13px;
@@ -270,7 +275,7 @@ function toast(text, bad){
 
 function fmt(n){ return String(n).replace(/\B(?=(\d{3})+(?!\d))/g,' '); }
 
-function showSetup(message){
+function showSetup(message, steps){
   $('actions').classList.add('hidden');
   $('main').innerHTML = `
   <section class="card">
@@ -279,6 +284,10 @@ function showSetup(message){
     <p class="hint">Нужен приватный репозиторий GitHub с главой. Токен — fine-grained,
        доступ только к этому репозиторию, права Contents: read and write.
        Токен хранится в этом браузере и никуда больше не отправляется.</p>
+    ${message ? `<p class="hint" style="color:var(--red)">${esc(message)}</p>` : ''}
+    ${(steps && steps.length) ? '<div class="checks">' + steps.map(s =>
+        `<div class="check ${s.ok ? 'ok' : 'bad'}"><span>${s.ok ? '✓' : '✗'}</span>
+         <span>${esc(s.label)}${s.detail ? ' — ' + esc(s.detail) : ''}</span></div>`).join('') + '</div>' : ''}
     <div class="field"><label>Владелец</label><input id="owner" placeholder="Aendrous"></div>
     <div class="field"><label>Репозиторий</label><input id="repo" placeholder="ClubOfSisters"></div>
     <div class="field"><label>Ветка</label><input id="branch" placeholder="main" value="main"></div>
@@ -288,7 +297,6 @@ function showSetup(message){
     <div class="field"><label>Ключ DeepSeek (необязательно)</label><input id="aiKey" type="password" placeholder="sk-…"></div>
     <button class="primary" id="connect" style="width:100%;margin-top:6px">Подключить</button>
     <p class="hint" style="margin-top:12px">Хочешь посмотреть без репозитория — <a href="?demo=1">демо</a>.</p>
-    ${message ? `<p class="hint" style="color:var(--red)">${esc(message)}</p>` : ''}
   </section>`;
   $('connect').onclick = async () => {
     const next = {
@@ -302,8 +310,14 @@ function showSetup(message){
     const rawToken = $('token').value.trim();
     if (rawToken !== next.token) toast('В токене были лишние символы — убрал. Если не пустит, вставь заново.', true);
     cfg = next;
-    try { await boot(); localStorage.setItem(CFG, JSON.stringify(cfg)); }
-    catch (e){ toast('Не получилось: ' + e.message, true); }
+    const steps = await probe();
+    if (steps.every(s => s.ok)){
+      localStorage.setItem(CFG, JSON.stringify(cfg));
+      try { await boot(); }
+      catch (e){ showSetup('Не подключилось: ' + e.message, steps); }
+    } else {
+      showSetup('Подключение не прошло — смотри, где крестик.', steps);
+    }
   };
 }
 
@@ -321,6 +335,52 @@ function loadState(){
 
 function saveState(){
   localStorage.setItem('krug.state', JSON.stringify(state));
+}
+
+async function ghFetch(path, opts){
+  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}${path}`;
+  return fetch(url, {...opts, headers: {...ghHeaders(), ...(opts && opts.headers)}});
+}
+
+async function probe(){
+  const steps = [];
+
+  try {
+    const me = await fetch('https://api.github.com/user', {headers: ghHeaders()});
+    steps.push({label:'Токен принят', ok: me.ok, detail: me.ok ? '' : 'GitHub ответил ' + me.status + ' — токен просрочен или скопирован с ошибкой'});
+  } catch (e){
+    steps.push({label:'Токен принят', ok:false, detail:'нет сети до api.github.com'});
+  }
+  if (!steps[0].ok) return steps;
+
+  const repo = await ghFetch('');
+  steps.push({
+    label:'Репозиторий доступен', ok: repo.ok,
+    detail: repo.ok ? '' : (repo.status === 404
+      ? 'нет доступа: в токене не выбран этот репозиторий'
+      : 'код ' + repo.status)
+  });
+  if (!repo.ok) return steps;
+
+  let firstPath = cfg.path;
+  if (cfg.index){
+    const idx = await store.read(cfg.index).catch(() => null);
+    steps.push({label:'Индекс глав', ok: !!idx,
+                detail: idx ? '' : 'не найден: ' + cfg.index + ' (проверь ветку)'});
+    if (idx){
+      try {
+        const list = JSON.parse(idx.text).chapters || [];
+        if (list.length) firstPath = list[0].path;
+      } catch { steps.push({label:'Индекс читается', ok:false, detail:'внутри не JSON'}); }
+    }
+  }
+
+  if (firstPath){
+    const file = await store.read(firstPath).catch(() => null);
+    steps.push({label:'Файл главы', ok: !!file,
+                detail: file ? '' : 'не найден: ' + firstPath + ' (проверь ветку и путь)'});
+  }
+  return steps;
 }
 
 async function boot(){
@@ -347,7 +407,7 @@ async function openChapter(i){
   currentPath = ch.path;
   localStorage.setItem('krug.chapter', ch.path);
   const file = await store.read(ch.path);
-  if (!file) throw new Error('файл не найден: ' + ch.path);
+  if (!file) throw new Error('нет файла ' + ch.path + ' в ветке ' + (cfg.branch||'main'));
   md = file.text; sha = file.sha;
   loadState();
   render();
